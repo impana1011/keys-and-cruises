@@ -1,6 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AdminNav, Page, StatusBadge } from "@/components/Layout";
-import { bookingService, vehicleService } from "@/services/api";
+import {
+  bookingService,
+  deleteApiVehicle,
+  fetchApiBookings,
+  fetchVehicles,
+  saveApiVehicle,
+  updateApiBookingStatus,
+  vehicleService,
+} from "@/services/api";
 import type { Booking, Category, FuelLevel, Vehicle } from "@/types";
 
 import { getCategoryUtilization, getIndianSeasonalFactor, INDIAN_FESTIVAL_SEASONS } from "@/services/pricingEngine";
@@ -13,8 +21,17 @@ import { BRANCH_HUBS, INDIAN_CITIES } from "@/services/cityService";
 import { Building, FileText, Fuel, MapPin, Navigation, Plane, Train, UserCheck } from "lucide-react";
 
 export function AdminDashboard() {
-  const v = vehicleService.getAll();
-  const b = bookingService.getAll();
+  const [v, setVehicles] = useState<Vehicle[]>([]);
+  const [b, setBookings] = useState<Booking[]>([]);
+  const [loadError, setLoadError] = useState("");
+  useEffect(() => {
+    Promise.all([fetchVehicles(), fetchApiBookings()])
+      .then(([vehicles, bookings]) => {
+        setVehicles(vehicles);
+        setBookings(bookings);
+      })
+      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : "Could not load admin data."));
+  }, []);
   const stats = [
     ["Total vehicles", v.length], ["Available", v.filter((x) => x.available).length],
     ["Total bookings", b.length], ["Revenue (mock)", "₹" + b.filter((x) => x.status !== "Cancelled").reduce((s, x) => s + x.totalPrice, 0)],
@@ -28,6 +45,7 @@ export function AdminDashboard() {
   return (
     <Page title="Admin Dashboard">
       <AdminNav />
+      {loadError && <p className="mb-4 text-sm text-destructive">{loadError}</p>}
       <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-4 mb-6">
         {stats.map(([k, val]) => <div key={k} className="rounded border p-4 bg-card"><p className="text-sm text-muted-foreground">{k}</p><p className="text-2xl font-bold">{val}</p></div>)}
       </div>
@@ -167,19 +185,30 @@ export function AdminDashboard() {
 const empty: Vehicle = { id: "", name: "", category: "Car", pricePerDay: 0, seats: 5, fuel: "Petrol", transmission: "Manual", available: true, imageUrl: "" };
 
 export function AdminVehicles() {
-  const [list, setList] = useState(vehicleService.getAll());
+  const [list, setList] = useState<Vehicle[]>([]);
   const [form, setForm] = useState<Vehicle>(empty);
   const [msg, setMsg] = useState("");
-  const refresh = () => setList(vehicleService.getAll());
+  useEffect(() => {
+    fetchVehicles()
+      .then(setList)
+      .catch((error: unknown) => setMsg(error instanceof Error ? error.message : "Could not load vehicles."));
+  }, []);
   return (
     <Page title="Manage Vehicles">
       <AdminNav />
-      <form className="mb-6 grid gap-2 rounded border p-4 sm:grid-cols-3" onSubmit={(e) => {
+      <form className="mb-6 grid gap-2 rounded border p-4 sm:grid-cols-3" onSubmit={async (e) => {
         e.preventDefault();
         if (!form.name || form.pricePerDay <= 0) return setMsg("Name and price are required.");
-        vehicleService.save({ ...form, id: form.id || String(Date.now()) });
-        setMsg(`Vehicle ${form.id ? "updated" : "added"} (simulated, in-memory only).`);
-        setForm(empty); refresh();
+        try {
+          const saved = await saveApiVehicle(form);
+          setList((current) => current.some((vehicle) => vehicle.id === saved.id)
+            ? current.map((vehicle) => vehicle.id === saved.id ? saved : vehicle)
+            : [...current, saved]);
+          setMsg(`Vehicle ${form.id ? "updated" : "added"}.`);
+          setForm(empty);
+        } catch (error) {
+          setMsg(error instanceof Error ? error.message : "Could not save vehicle.");
+        }
       }}>
         <input className="input" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         <select className="input" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value as Category })}>
@@ -210,7 +239,16 @@ export function AdminVehicles() {
             <td>{v.name}</td><td>{v.category}</td><td>{v.fuel} · {v.transmission}</td><td>₹{v.pricePerDay}</td><td>{v.available ? "Yes" : "No"}</td>
             <td className="space-x-2">
               <button className="btn-outline" onClick={() => setForm(v)}>Edit</button>
-              <button className="btn-outline" onClick={() => { if (confirm("Delete vehicle? (simulated)")) { vehicleService.remove(v.id); refresh(); setMsg("Vehicle deleted (simulated)."); } }}>Delete</button>
+              <button className="btn-outline" onClick={async () => {
+                if (!confirm("Delete vehicle?")) return;
+                try {
+                  await deleteApiVehicle(v.id);
+                  setList((current) => current.filter((vehicle) => vehicle.id !== v.id));
+                  setMsg("Vehicle deleted.");
+                } catch (error) {
+                  setMsg(error instanceof Error ? error.message : "Could not delete vehicle.");
+                }
+              }}>Delete</button>
             </td></tr>
         ))}</tbody>
       </table>
@@ -219,15 +257,27 @@ export function AdminVehicles() {
 }
 
 export function AdminBookings() {
-  const [list, setList] = useState(bookingService.getAll());
+  const [list, setList] = useState<Booking[]>([]);
+  const [loadError, setLoadError] = useState("");
   const [invoiceBooking, setInvoiceBooking] = useState<Booking | null>(null);
   const [fuelCheckBooking, setFuelCheckBooking] = useState<Booking | null>(null);
   const [returnFuelLevel, setReturnFuelLevel] = useState<FuelLevel>("100% (Full Tank)");
   const [fuelMsg, setFuelMsg] = useState("");
 
-  const update = (id: string, s: Booking["status"]) => {
-    bookingService.setStatus(id, s);
-    setList(bookingService.getAll());
+  useEffect(() => {
+    Promise.all([fetchVehicles(), fetchApiBookings()])
+      .then(([, bookings]) => setList(bookings))
+      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : "Could not load bookings."));
+  }, []);
+
+  const update = async (id: string, s: Booking["status"]) => {
+    try {
+      const updated = await updateApiBookingStatus(id, s);
+      setList((current) => current.map((booking) => booking.id === updated.id ? updated : booking));
+      setLoadError("");
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Could not update booking.");
+    }
   };
 
   const handleFuelCheckSubmit = (e: React.FormEvent) => {
@@ -277,6 +327,7 @@ export function AdminBookings() {
   return (
     <Page title="Manage Bookings & Invoices">
       <AdminNav />
+      {loadError && <p className="mb-4 text-sm text-destructive">{loadError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <p className="text-xs text-muted-foreground">
           Real-time fleet reservation audit, chauffeur dispatch, fuel return check-in, and GST tax invoices.

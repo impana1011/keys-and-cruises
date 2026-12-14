@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { BookingSummary, Page, StatusBadge, VehicleCard } from "@/components/Layout";
 import { DynamicPricingBreakdown } from "@/components/DynamicPricingBreakdown";
@@ -7,7 +7,18 @@ import { StarRating } from "@/components/StarRating";
 import { AvailabilityCalendar } from "@/components/AvailabilityCalendar";
 import { InvoiceModal } from "@/components/InvoiceModal";
 import { FuelGauge } from "@/components/FuelGauge";
-import { authService, bookingService, rentalDays, validateDates, vehicleService } from "@/services/api";
+import {
+  createApiBooking,
+  fetchCustomerBookings,
+  fetchVehicles,
+  getCurrentApiUser,
+  loginApi,
+  registerApi,
+  rentalDays,
+  updateApiBookingStatus,
+  validateDates,
+  vehicleService,
+} from "@/services/api";
 import { calculateDynamicRentalPricing } from "@/services/pricingEngine";
 import { maintenanceService } from "@/services/maintenanceService";
 import {
@@ -19,7 +30,6 @@ import {
   getBranchesByCity,
 } from "@/services/cityService";
 import { assignChauffeur, canHaveDriver, getDailyDriverRate } from "@/services/driverService";
-import { createDefaultFuelLog } from "@/services/fuelService";
 import { loyaltyService } from "@/services/loyaltyService";
 import { reviewService } from "@/services/reviewService";
 import { BranchSelector } from "@/components/BranchSelector";
@@ -44,20 +54,17 @@ import {
 
 const CATEGORIES = ["All", "Car", "SUV", "Bike", "Tempo Traveller", "Mini Bus", "Travels"] as const;
 
-export function HomePage() {
+export function HomePage({ vehicles = [] }: { vehicles?: Vehicle[] | undefined }) {
   const nav = useNavigate();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
   const [city, setCity] = useState<IndianCity>("Bangalore");
 
-  const featured = [
-    vehicleService.getById("1"),
-    vehicleService.getById("13"),
-    vehicleService.getById("22"),
-    vehicleService.getById("26"),
-    vehicleService.getById("29"),
-    vehicleService.getById("21"),
-  ].filter(Boolean) as Vehicle[];
+  const featuredIds = ["1", "13", "22", "26", "29", "21"];
+  const featured = featuredIds
+    .map((id) => vehicles.find((vehicle) => vehicle.id === id))
+    .filter((vehicle): vehicle is Vehicle => Boolean(vehicle));
+  const displayVehicles = featured.length ? featured : vehicles.slice(0, 6);
 
   return (
     <main className="mx-auto max-w-6xl p-4">
@@ -158,7 +165,7 @@ export function HomePage() {
         </Link>
       </h2>
       <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3">
-        {(featured.length > 0 ? featured : vehicleService.getAll().slice(0, 6)).map((v) => (
+        {displayVehicles.map((v) => (
           <VehicleCard key={v.id} v={v} />
         ))}
       </div>
@@ -166,12 +173,16 @@ export function HomePage() {
   );
 }
 
-export function VehiclesPage({ q: q0 = "", category: c0 = "All" }: { q?: string | undefined; category?: string | undefined }) {
+export function VehiclesPage({ q: q0 = "", category: c0 = "All", vehicles = [] }: {
+  q?: string | undefined;
+  category?: string | undefined;
+  vehicles?: Vehicle[] | undefined;
+}) {
   const [q, setQ] = useState(q0);
   const [cat, setCat] = useState(c0);
   const [city, setCity] = useState<IndianCity>("Bangalore");
 
-  const list = vehicleService.getAll().filter((v) => {
+  const list = vehicles.filter((v) => {
     const matchesCategory =
       cat === "All" ||
       v.category === cat ||
@@ -569,6 +580,7 @@ export function BookingPage({
   const [withDriver, setWithDriver] = useState(false);
   const [redeemLoyalty, setRedeemLoyalty] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const loyaltyAccount = loyaltyService.getAccount();
   const days = Math.max(1, rentalDays(pickup, ret));
@@ -588,44 +600,36 @@ export function BookingPage({
 
   const bookingCheck = maintenanceService.canBookVehicle(v.id, pickup, ret);
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     const e = validateDates(pickup, ret);
     setErr(e);
     if (e || !bookingCheck.canBook) return;
 
-    if (redeemLoyalty && loyaltyDiscount > 0) {
-      loyaltyService.redeemPoints(loyaltyDiscount);
+    const user = getCurrentApiUser();
+    if (!user) {
+      setErr("Please log in before confirming your booking.");
+      return;
     }
 
-    const b = bookingService.create({
-      vehicleId: v.id,
-      customer: "Demo User",
-      pickupDate: pickup,
-      returnDate: ret,
-      totalPrice: grandTotal,
-      pickupCity: transitDetails.pickupBranch.city,
-      dropCity: transitDetails.dropBranch.city,
-      pickupBranchId: transitDetails.pickupBranch.id,
-      dropBranchId: transitDetails.dropBranch.id,
-      pickupBranchName: transitDetails.pickupBranch.name,
-      dropBranchName: transitDetails.dropBranch.name,
-      transitDistanceKm: transitDetails.distanceKm,
-      intercityFee: transitDetails.totalTransitFee,
-      oneWayTransitFee: transitDetails.totalTransitFee,
-      withDriver,
-      driverFee,
-      driverDetails,
-      loyaltyPointsRedeemed: loyaltyDiscount,
-      loyaltyDiscountAmount: loyaltyDiscount,
-      loyaltyPointsEarned: pointsToEarn,
-      fuelLog: createDefaultFuelLog(),
-      baseRentalPrice: v.pricePerDay * days,
-      invoiceNumber: `INV-2026-${Date.now().toString().slice(-4)}`,
-      createdDate: new Date().toISOString().slice(0, 10),
-    });
-
-    loyaltyService.awardPoints(grandTotal, b.id);
-    nav({ to: "/booking-confirmation/$id", params: { id: b.id } });
+    setSubmitting(true);
+    try {
+      if (redeemLoyalty && loyaltyDiscount > 0) loyaltyService.redeemPoints(loyaltyDiscount);
+      const booking = await createApiBooking({
+        vehicleId: v.id,
+        customerId: user.id,
+        pickupDate: pickup,
+        returnDate: ret,
+        totalPrice: grandTotal,
+        pickupLocation: transitDetails.pickupBranch.name,
+        dropLocation: transitDetails.dropBranch.name,
+      });
+      loyaltyService.awardPoints(grandTotal, booking.id);
+      nav({ to: "/booking-confirmation/$id", params: { id: booking.id } });
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Could not create the booking.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -731,6 +735,11 @@ export function BookingPage({
           )}
 
           {err && <p className="text-sm text-destructive">{err}</p>}
+          {!getCurrentApiUser() && (
+            <p className="text-xs text-muted-foreground">
+              <Link to="/login" className="text-primary underline">Log in</Link> to save this booking to your account.
+            </p>
+          )}
 
           <div className="rounded bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 p-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between font-medium">
             <span>🎉 You will earn {pointsToEarn} DriveEase Rewards Points on this rental!</span>
@@ -738,10 +747,10 @@ export function BookingPage({
 
           <button
             className="btn w-full text-xs py-3 font-bold"
-            disabled={!bookingCheck.canBook}
+            disabled={!bookingCheck.canBook || submitting}
             onClick={handleConfirm}
           >
-            {bookingCheck.canBook ? `Confirm & Pay ₹${grandTotal} (Instant Confirmation)` : "Blocked by Maintenance Schedule"}
+            {submitting ? "Saving booking..." : bookingCheck.canBook ? `Confirm Booking · ₹${grandTotal}` : "Blocked by Maintenance Schedule"}
           </button>
         </div>
 
@@ -767,10 +776,8 @@ export function BookingPage({
   );
 }
 
-export function ConfirmationPage({ id }: { id: string }) {
+export function ConfirmationPage({ booking: b, vehicle: v }: { booking: Booking; vehicle: Vehicle }) {
   const [showInvoice, setShowInvoice] = useState(false);
-  const b = bookingService.getById(id);
-  const v = b && vehicleService.getById(b.vehicleId);
   const isOneWay = b?.pickupBranchName && b?.dropBranchName && b.pickupBranchName !== b.dropBranchName;
 
   return (
@@ -889,7 +896,8 @@ export function ConfirmationPage({ id }: { id: string }) {
 
 
 export function MyBookingsPage() {
-  const [, force] = useState(0);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [loadError, setLoadError] = useState("");
   const [filter, setFilter] = useState<string>("All");
   const [selectedInvoiceBooking, setSelectedInvoiceBooking] = useState<Booking | null>(null);
 
@@ -899,10 +907,14 @@ export function MyBookingsPage() {
   const [reviewComment, setReviewComment] = useState("");
   const [reviewMsg, setReviewMsg] = useState("");
 
-  const allBookings = bookingService.getAll();
-  const list = allBookings
-    .filter((b) => b.customer === "Demo User")
-    .filter((b) => (filter === "All" ? true : b.status === filter));
+  useEffect(() => {
+    const user = getCurrentApiUser();
+    if (!user) return;
+    Promise.all([fetchCustomerBookings(user.id), fetchVehicles()])
+      .then(([customerBookings]) => setBookings(customerBookings))
+      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : "Could not load bookings."));
+  }, []);
+  const list = bookings.filter((b) => (filter === "All" ? true : b.status === filter));
 
   const handleReviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -924,6 +936,12 @@ export function MyBookingsPage() {
 
   return (
     <Page title="My Rental Bookings & History">
+      {!getCurrentApiUser() && (
+        <p className="mb-4 text-sm text-muted-foreground">
+          Log in to see bookings saved to your account. <Link to="/login" className="text-primary underline">Log in</Link>
+        </p>
+      )}
+      {loadError && <p className="mb-4 text-sm text-destructive">{loadError}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div className="flex gap-1.5 text-xs">
           {["All", "Confirmed", "Completed", "Cancelled"].map((s) => (
@@ -939,7 +957,7 @@ export function MyBookingsPage() {
             </button>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">Showing {list.length} bookings for Demo User</p>
+        <p className="text-xs text-muted-foreground">Showing {list.length} saved bookings</p>
       </div>
 
       <div className="overflow-x-auto rounded border">
@@ -1026,10 +1044,13 @@ export function MyBookingsPage() {
                       {(b.status === "Confirmed" || b.status === "Pending") && (
                         <button
                           className="btn-outline text-[11px] px-2 py-0.5 text-destructive hover:bg-destructive/10"
-                          onClick={() => {
-                            bookingService.setStatus(b.id, "Cancelled");
-                            force((n) => n + 1);
-                            alert("Booking cancelled (refund initiated to original payment mode).");
+                          onClick={async () => {
+                            try {
+                              const updated = await updateApiBookingStatus(b.id, "Cancelled");
+                              setBookings((current) => current.map((item) => item.id === updated.id ? updated : item));
+                            } catch (error) {
+                              setLoadError(error instanceof Error ? error.message : "Could not cancel this booking.");
+                            }
                           }}
                         >
                           Cancel
@@ -1092,22 +1113,35 @@ export function MyBookingsPage() {
 export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const [f, setF] = useState({ name: "", email: "", password: "" });
   const [msg, setMsg] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   return (
     <Page title={mode === "login" ? "Login" : "Register"}>
       <form
         className="max-w-sm space-y-3"
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
           if (!f.email.includes("@") || f.password.length < 6 || (mode === "register" && !f.name))
             return setMsg("Please fill all fields (valid email, password 6+ chars).");
-          setMsg(mode === "login" ? authService.login(f.email).message : authService.register(f.name).message);
+          setSubmitting(true);
+          setMsg("");
+          try {
+            const user = mode === "login"
+              ? await loginApi(f.email, f.password)
+              : await registerApi(f.name, f.email, f.password);
+            localStorage.setItem("driveease.user", JSON.stringify(user));
+            setMsg(`${mode === "login" ? "Logged in" : "Account created"} as ${user.name}.`);
+          } catch (error) {
+            setMsg(error instanceof Error ? error.message : "Authentication request failed.");
+          } finally {
+            setSubmitting(false);
+          }
         }}
       >
         {mode === "register" && <input className="input w-full" placeholder="Full name" value={f.name} onChange={set("name")} />}
         <input className="input w-full" placeholder="Email" value={f.email} onChange={set("email")} />
         <input className="input w-full" type="password" placeholder="Password" value={f.password} onChange={set("password")} />
-        <button className="btn w-full">{mode === "login" ? "Login" : "Create account"}</button>
+        <button className="btn w-full" disabled={submitting}>{submitting ? "Please wait..." : mode === "login" ? "Login" : "Create account"}</button>
         {msg && <p className="text-sm">{msg}</p>}
         <p className="text-sm">
           {mode === "login" ? (

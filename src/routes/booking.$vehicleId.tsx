@@ -1,6 +1,6 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { BookingPage } from "@/pages/PublicPages";
-import { vehicleService } from "@/services/api";
+import { fetchVehicle } from "@/services/api";
 export const Route = createFileRoute("/booking/$vehicleId")({
   head: () => ({ meta: [{ title: "Booking | DriveEase" }, { name: "description", content: "Booking - DriveEase vehicle rental." }, { property: "og:title", content: "Booking | DriveEase" }, { property: "og:description", content: "Booking - DriveEase vehicle rental." }] }),
   validateSearch: (s: Record<string, unknown>): {
@@ -14,7 +14,7 @@ export const Route = createFileRoute("/booking/$vehicleId")({
     pickupBranch: s["pickupBranch"] as string | undefined,
     dropBranch: s["dropBranch"] as string | undefined,
   }),
-  loader: ({ params }) => { const v = vehicleService.getById(params.vehicleId); if (!v) throw notFound(); return v; },
+  loader: async ({ params }) => { const v = await fetchVehicle(params.vehicleId); if (!v) throw notFound(); return v; },
   component: () => {
     const s = Route.useSearch();
     return (

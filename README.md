@@ -154,3 +154,42 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## Run the backend locally
+
+The backend runs with a persistent local H2 database by default, so MySQL is not
+required for local development. Use Java 21.
+
+In one terminal, start the API:
+
+```powershell
+cd backend
+.\mvnw.cmd spring-boot:run
+```
+
+Check that it is ready at <http://localhost:8080/api/health>. The local database
+files are created under `backend/data`.
+
+In a second terminal, start the frontend:
+
+```powershell
+npm install
+npm run dev
+```
+
+Open the localhost URL printed by Vite (normally <http://localhost:5173>). The
+frontend talks to `http://localhost:8080/api` by default; override it with
+`VITE_API_BASE_URL` if needed.
+
+The seeded demo accounts are `priya@example.com` / `password123` and
+`admin@driveease.com` / `admin123`.
+
+To use MySQL instead, create the `driveease` database, set `DB_URL`,
+`DB_USERNAME`, and `DB_PASSWORD`, then start the backend with:
+
+```powershell
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=mysql"
+```
+
+The demo API is intended for local development; it does not yet enforce
+authenticated roles for admin endpoints or process real payments.
